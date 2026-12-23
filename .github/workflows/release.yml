@@ -32,7 +32,9 @@ jobs:
         include:
           - os: windows-latest
             targets: x86_64-pc-windows-msvc
-          - os: macos-latest
+          # Intel: the Apple chip runners were out of capacity.
+          # It builds for both kinds of Mac.
+          - os: macos-15-intel
             targets: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
