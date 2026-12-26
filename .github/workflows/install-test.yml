@@ -1,0 +1,126 @@
+# Installs MobFlow from npm, as anyone would, and checks that it opens.
+#
+# It only starts by hand and publishes nothing. It needs no secrets:
+# it uses only what is already public on npm. A runner has no phone,
+# so it checks the install and the first screen, not Appium.
+name: Install test
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version on npm (such as 0.2.0, or latest)
+        default: latest
+        required: true
+
+permissions: {}
+
+jobs:
+  open:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            package: win32-x64
+            program: MobFlow.exe
+          - os: macos-15
+            package: darwin-arm64
+            program: MobFlow.app/Contents/MacOS/MobFlow
+          - os: macos-15-intel
+            package: darwin-x64
+            program: MobFlow.app/Contents/MacOS/MobFlow
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      PACKAGE: '@aemassacre/mobflow-${{ matrix.package }}'
+      PROGRAM: ${{ matrix.program }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: The command shows its version
+        run: |
+          shown=$(npx --yes "mobflow@$VERSION" --version)
+          echo "mobflow --version: $shown"
+          if [ "$VERSION" != latest ] && [ "$shown" != "$VERSION" ]; then
+            echo "::error::Expected $VERSION, got $shown"
+            exit 1
+          fi
+          echo "SHOWN=$shown" >> "$GITHUB_ENV"
+
+      - name: npm brought the package for this system
+        run: |
+          cache=$(npm config get cache)
+          if [ "$RUNNER_OS" = Windows ]; then cache=$(cygpath -u "$cache"); fi
+          found=$(find "$cache/_npx" -path "*/node_modules/$PACKAGE/package.json" | head -1)
+          if [ -z "$found" ]; then
+            echo "::error::$PACKAGE was not installed"
+            exit 1
+          fi
+          node -e 'const p=require(process.argv[1]); console.log(p.name, p.version, p.os, p.cpu)' "$found"
+
+      - name: What this computer is missing (for information)
+        run: npx --yes "mobflow@$VERSION" --check || true
+
+      - name: MobFlow opens
+        run: npx --yes "mobflow@$VERSION"
+
+      - name: MobFlow is still open after 20 seconds
+        run: |
+          sleep 20
+          if [ "$RUNNER_OS" = Windows ]; then
+            tasklist //FI "IMAGENAME eq MobFlow.exe" | tee running.txt
+            grep -qi MobFlow.exe running.txt
+          else
+            pgrep -fl "MacOS/MobFlow" | tee running.txt
+            test -s running.txt
+          fi
+
+      - name: Where the app was saved
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            folder="$(cygpath -u "$LOCALAPPDATA")/MobFlow/app/$SHOWN"
+          else
+            folder="$HOME/Library/Application Support/MobFlow/app/$SHOWN"
+          fi
+          ls -la "$folder"
+          test -e "$folder/$PROGRAM"
+
+      - name: Screenshot (Windows)
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $image.Save("$PWD\screen.png")
+
+      - name: Screenshot (macOS)
+        if: always() && runner.os == 'macOS'
+        continue-on-error: true
+        run: screencapture -x screen.png
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screen-${{ matrix.package }}
+          path: screen.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Close MobFlow
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM MobFlow.exe || true
+          else
+            pkill -f "MacOS/MobFlow" || true
+          fi
